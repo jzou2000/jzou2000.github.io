@@ -1,0 +1,171 @@
+<!DOCTYPE html>
+<html lang="en">
+
+
+
+
+  <head>
+    <meta charset="utf-8">
+<title>My Hugo</title>
+<link rel="stylesheet" type="text/css" href="/css/syntax.css">
+<link rel="stylesheet" type="text/css" href="/css/site.css">
+<script src="/js/nav.js"></script>
+
+    
+
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<script src="https://cdnjs.cloudflare.com/ajax/libs/vue/3.3.4/vue.global.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/js-yaml/4.1.0/js-yaml.min.js"></script>
+
+
+
+  </head>
+
+  <body>
+    
+ <div id="menu-container"></div>
+
+ 
+
+
+    
+  
+<div class="van-content-container">
+  <div id="index-container" class="van-content-index"></div>
+  <div class="van-content">
+    <h1>Enable Hibernate for Ubuntu 26.04</h1>
+    <p>My workstation is a ThinkPad P53s running ubuntu 26.04.
+There&rsquo;s only <code>Suspend</code> option in the desktop <code>Power Off</code> menu (of course beyond <code>Restart...</code>, <code>Power off ...</code> and <code>Log out ...</code>).
+That is not good enough. In Ubuntu&rsquo;s terminology, Suspend is standard sleep (suspend-to-RAM).
+My workstation drains too much power (about 20~40% power per day) during sleep.</p>
+<p>I&rsquo;d like <code>hibernate</code> option, which saves the contex into non-volatile storage and power down completely.
+Ubuntu 26.04 supports hibernation under the hood, but hides it from the power menu and leaves it unconfigured by default because reliability depends on your specific hardware, swap setup, encryption, and Secure Boot settings.</p>
+<p>Enabling hibernate involves a few coordinated pieces rather than a single toggle:</p>
+<h2 id="check-ram-swap-size-and-kernel-hibernate-support">Check RAM, Swap Size, and Kernel Hibernate Support</h2>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">jason@cherry:~$ free -h
+</span></span><span class="line"><span class="cl">            total        used        free      shared  buff/cache   available
+</span></span><span class="line"><span class="cl">Mem:            30Gi       4.4Gi        22Gi       755Mi       4.4Gi        26Gi
+</span></span><span class="line"><span class="cl">Swap:           63Gi       1.3Mi        63Gi
+</span></span><span class="line"><span class="cl">jason@cherry:~$ swapon --show
+</span></span><span class="line"><span class="cl">NAME      TYPE SIZE USED PRIO
+</span></span><span class="line"><span class="cl">/swap.img file  64G 1.3M   -1
+</span></span><span class="line"><span class="cl">jason@cherry:~$ cat /sys/power/state
+</span></span><span class="line"><span class="cl">freeze mem
+</span></span><span class="line"><span class="cl">jason@cherry:~$ busctl get-property org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager CanHibernate
+</span></span><span class="line"><span class="cl">Failed to get property CanHibernate on interface org.freedesktop.login1.Manager: Unknown interface org.freedesktop.login1.Manager or property CanHibernate.
+</span></span></code></pre></div><ul>
+<li>memory is 30G, swap is 64G. Hibernation requires persistent swap space at least as large as your RAM (or compressed swap sized to hold the image).</li>
+<li><code>disk</code> is missing in <code>/sys/power/state</code> output, which means writing states to disk is not supported in power down.
+<ul>
+<li>fix: reboot the machine, modify BIOS/UEFI to disable <code>security boot</code> option.
+After reboot, <code>disk</code> will be available.
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">jason@cherry:~$ cat /sys/power/state
+</span></span><span class="line"><span class="cl">freeze mem disk
+</span></span></code></pre></div></li>
+</ul>
+</li>
+</ul>
+<h2 id="find-the-swap-uuid-and-physical-offset">Find the Swap UUID and Physical Offset</h2>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">jason@cherry:~$ findmnt -no UUID -T /swap.img
+</span></span><span class="line"><span class="cl">bb0eed04-0383-49fd-a447-6d88c77fc256
+</span></span><span class="line"><span class="cl">jason@cherry:~$ sudo filefrag -v /swap.img
+</span></span><span class="line"><span class="cl">Filesystem <span class="nb">type</span> is: ef53
+</span></span><span class="line"><span class="cl">File size of /swap.img is <span class="m">68719476736</span> <span class="o">(</span><span class="m">16777216</span> blocks of <span class="m">4096</span> bytes<span class="o">)</span>
+</span></span><span class="line"><span class="cl"> ext:     logical_offset:        physical_offset: length:   expected: flags:
+</span></span><span class="line"><span class="cl">   0:        0..       0:  243435520.. 243435520:      1:            
+</span></span><span class="line"><span class="cl">   1:        1..   20479:  243435521.. 243455999:  20479:             unwritten
+</span></span></code></pre></div><ul>
+<li>swap file UUID: <strong>bb0eed04-0383-49fd-a447-6d88c77fc256</strong></li>
+<li><code>resume_offset</code> is the swap file first physical_offset:  <strong>243435520</strong></li>
+</ul>
+<h2 id="configure-grub-and-initramfs-resume-parameters-then-reboot">Configure GRUB and initramfs Resume Parameters, then reboot</h2>
+<ol>
+<li>Back up /etc/default/grub</li>
+<li>edit the file, append <code>GRUB_CMDLINE_LINUX_DEFAULT</code> with <code>resume=UUID=bb0eed04-0383-49fd-a447-6d88c77fc256 resume_offset=243435520</code></li>
+<li>edit (or create) <code>/etc/initramfs-tools/conf.d/resume</code> with <code>resume</code> and <code>resume_offset</code></li>
+<li>run <code>sudo update-grub</code> and <code>sudo update-initramfs -u</code>.</li>
+</ol>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">jason@cherry:~$ sudo cp /etc/default/grub /etc/default/grub.bak
+</span></span><span class="line"><span class="cl">jason@cherry:~$ sudo vi etc/default/grub
+</span></span><span class="line"><span class="cl">jason@cherry:~$ grep -E <span class="s2">&#34;resume=|resume_offset=&#34;</span> /etc/default/grub
+</span></span><span class="line"><span class="cl"><span class="nv">GRUB_CMDLINE_LINUX_DEFAULT</span><span class="o">=</span><span class="s2">&#34;quiet splash resume=UUID=bb0eed04-0383-49fd-a447-6d88c77fc256 resume_offset=243435520&#34;</span>
+</span></span><span class="line"><span class="cl">jason@cherry:~$ sudo cat &gt; /etc/initramfs-tools/conf.d/resume <span class="s">&lt;&lt; &#39;EOF&#39;
+</span></span></span><span class="line"><span class="cl"><span class="s">RESUME=UUID=bb0eed04-0383-49fd-a447-6d88c77fc256
+</span></span></span><span class="line"><span class="cl"><span class="s">resume_offset=243435520
+</span></span></span><span class="line"><span class="cl"><span class="s">EOF</span>
+</span></span><span class="line"><span class="cl">jason@cherry:~$ sudo update-grub
+</span></span><span class="line"><span class="cl">jason@cherry:~$ sudo update-initramfs -u -k all
+</span></span><span class="line"><span class="cl">update-initramfs: Generating /boot/initrd.img-7.0.0-38-generic
+</span></span><span class="line"><span class="cl">update-initramfs: Generating /boot/initrd.img-7.0.0-31-generic
+</span></span><span class="line"><span class="cl">jason@cherry:~$ sudo reboot
+</span></span></code></pre></div><ul>
+<li>
+<p><strong>note</strong>: make sure all kernels are updated with <code>-k all</code>.</p>
+<p>This is the error that I encounted error after rebooting and trying hibernate if I missed it.</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">jason@cherry:~$ sudo systemctl hibernate
+</span></span><span class="line"><span class="cl">Call to Hibernate failed: Invalid resume config: <span class="nv">resume</span><span class="o">=</span> is not populated yet <span class="nv">resume_offset</span><span class="o">=</span> is
+</span></span><span class="line"><span class="cl">jason@cherry:~$ cat /sys/power/resume
+</span></span><span class="line"><span class="cl">0:0
+</span></span><span class="line"><span class="cl">jason@cherry:~$ cat /sys/power/resume_offset
+</span></span><span class="line"><span class="cl"><span class="m">243435520</span>
+</span></span><span class="line"><span class="cl">jason@cherry:~$ cat /etc/initramfs-tools/conf.d/resume
+</span></span><span class="line"><span class="cl"><span class="nv">RESUME</span><span class="o">=</span><span class="nv">UUID</span><span class="o">=</span>bb0eed04-0383-49fd-a447-6d88c77fc256
+</span></span><span class="line"><span class="cl"><span class="nv">resume_offset</span><span class="o">=</span><span class="m">243435520</span>
+</span></span></code></pre></div></li>
+</ul>
+<h2 id="test-manual-hibernate">Test Manual Hibernate</h2>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">jason@cherry:~$ cat /proc/cmdline
+</span></span><span class="line"><span class="cl"><span class="nv">BOOT_IMAGE</span><span class="o">=</span>/boot/vmlinuz-7.0.0-38-generic <span class="nv">root</span><span class="o">=</span><span class="nv">UUID</span><span class="o">=</span>bb0eed04-0383-49fd-a447-6d88c77fc256 ro quiet splash <span class="nv">resume</span><span class="o">=</span><span class="nv">UUID</span><span class="o">=</span>bb0eed04-0383-49fd-a447-6d88c77fc256 <span class="nv">resume_offset</span><span class="o">=</span><span class="m">243435520</span> <span class="nv">crashkernel</span><span class="o">=</span>2G-4G:320M,4G-32G:512M,32G-64G:1024M,64G-128G:2048M,128G-:4096M
+</span></span><span class="line"><span class="cl">jason@cherry:~$ sudo systemctl hibernate
+</span></span></code></pre></div><p>The system writes the memory image and powers off, and pressing the power button restores your desktop session rather than starting a fresh boot.</p>
+<h2 id="expose-hibernate-in-the-gnome-desktop-menu">Expose Hibernate in the GNOME Desktop Menu</h2>
+<ul>
+<li>
+<p>Install Extension Manager</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">sudo apt update <span class="o">&amp;&amp;</span> sudo apt install gnome-shell-extension-manager
+</span></span></code></pre></div></li>
+<li>
+<p>Install a Compatible Hibernate Menu Extension</p>
+<p>Open Extension Manager, switch to the <strong>Browse</strong> tab, and search for a hibernate power menu extension compatible with your GNOME Shell version (such as <strong>Hibernate Power Menu</strong> on extensions.gnome.org). Install it and enable its toggle.</p>
+</li>
+<li>
+<p>Allow Desktop Users to Hibernate via Polkit</p>
+<p>Many hibernate menu extensions hide the Hibernate option if systemd-logind reports challenge or no to unprivileged desktop sessions. Create <code>/etc/polkit-1/rules.d/10-enable-hibernate.rules</code> allowing active local sessions. Run the following command to create the JavaScript polkit rule file allowing active local sessions to hibernate:</p>
+<div class="highlight"><pre tabindex="0" class="chroma"><code class="language-sh" data-lang="sh"><span class="line"><span class="cl">jason@cherry:~$ gdbus call --system --dest org.freedesktop.login1 --object-path /org/freedesktop/login1 --method org.freedesktop.login1.Manager.CanHibernate
+</span></span><span class="line"><span class="cl"><span class="o">(</span><span class="s1">&#39;no&#39;</span>,<span class="o">)</span>
+</span></span><span class="line"><span class="cl">jason@cherry:~$ sudo tee /etc/polkit-1/rules.d/10-enable-hibernate.rules &gt; /dev/null <span class="s">&lt;&lt; &#39;EOF&#39;
+</span></span></span><span class="line"><span class="cl"><span class="s">polkit.addRule(function(action, subject) {
+</span></span></span><span class="line"><span class="cl"><span class="s">    if ((action.id == &#34;org.freedesktop.login1.hibernate&#34; ||
+</span></span></span><span class="line"><span class="cl"><span class="s">         action.id == &#34;org.freedesktop.login1.hibernate-multiple-sessions&#34;) &amp;&amp;
+</span></span></span><span class="line"><span class="cl"><span class="s">        subject.active &amp;&amp; subject.local) {
+</span></span></span><span class="line"><span class="cl"><span class="s">        return polkit.Result.YES;
+</span></span></span><span class="line"><span class="cl"><span class="s">    }
+</span></span></span><span class="line"><span class="cl"><span class="s">});
+</span></span></span><span class="line"><span class="cl"><span class="s">EOF</span>
+</span></span><span class="line"><span class="cl">jason@cherry:~$ gdbus call --system --dest org.freedesktop.login1 --object-path /org/freedesktop/login1 --method org.freedesktop.login1.Manager.CanHibernate
+</span></span><span class="line"><span class="cl"><span class="o">(</span><span class="s1">&#39;yes&#39;</span>,<span class="o">)</span>
+</span></span></code></pre></div></li>
+<li>
+<p>Log Out and Check the Power Menu</p>
+
+     <img src="gnome-extention-power-off.webp" class="van-img ">
+     
+
+</li>
+</ul>
+
+  </div>
+</div>
+
+
+
+    
+    
+    
+
+    
+    <script src="/js/navigation-module.js"></script>
+    
+  </body>
+
+</html>
